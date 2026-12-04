@@ -1,24 +1,38 @@
 # Undervisited Radar
 
 ## Task
-Given a snapshot of games — total visits, favourites, average session
-length, age, and a daily visit series — rank the small games most
-likely to be overlooked gems: quiet momentum, still under 25,000 visits.
+
+Given a snapshot of a game catalogue (`{"games": [...]}`), pick the
+small games that deserve a closer look: titles with modest lifetime
+visits whose recent daily traffic suggests they are quietly taking
+off. The program writes `{"ranked": [...]}` with the chosen game ids,
+best candidate first.
 
 ## Method
-Each candidate becomes nineteen features: recent activity level, short
-and full-history growth slopes of a median-smoothed log series,
-favourite rate, session length, headroom, age flags, and interactions
-between them. A fixed logistic model scores them; ordering is by
-score, ties broken by id. The list length is set by a regime check:
-the median growth slope of established games decides the cap, with a
-platform-wide drift ratio (latest vs earliest days) as fallback, so
-the cap lands on 0, 3, 5, 8, or 10 picks depending on the week type.
+
+Each game below 25,000 visits is described by 19 features built from
+its daily visit series and metadata: the current traffic level (log
+scale), least-squares slopes of the log-smoothed series over the last
+week and over the full history, favourite rate, average session
+length, head-room to 100k visits, age, history length, and a few
+interaction terms. A logistic model over the standardised features
+produces a score; games are ranked by score with ties broken by id.
+
+The number of picks adapts to the catalogue itself. If at least five
+established games (25k+ visits) have a usable trend, the median of
+their slopes selects the cap (0/3/8/10); otherwise a catalogue-wide
+drift ratio between the latest and earliest days is used instead
+(0/3/5/10).
 
 ## Running
-    python3 main.py <input.in> <output.out>
-With no arguments it takes the first `.in` file in `/input` and writes
-the matching `.out` in `/output`, as JSON: `{"ranked": ["<id>", ...]}`.
+
+    python3 main.py input.in output.out
+
+With no arguments, the first `.in` file in `/input` is processed and
+the result is written to the matching `.out` file in `/output`. Any
+failure along the way degrades to an empty `{"ranked": []}` result
+instead of a crash.
 
 ## Local practice score
-Public practice set: 92/100 (12 of 13 cases passed).
+
+92/100 (12 of 13 public practice cases passed).
