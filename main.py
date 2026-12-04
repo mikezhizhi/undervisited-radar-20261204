@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 """Undervisited radar: surface small games that look ready to break out.
 
-The program reads one snapshot JSON of the form {"games": [...]} and
-writes {"ranked": [...]} holding the ids of the most promising games
-that are still below the established-visit ceiling.  How many ids are
-returned is not fixed: a separate cap step looks at how the whole
-catalogue is trending and decides how many picks the week deserves.
+Reads one snapshot JSON {"games": [...]} and writes {"ranked": [...]} with
+the ids of the most promising games still below the established visit
+ceiling.  The number of picks is not fixed: a cap step reads the whole
+catalogue's trend and decides how many picks the week deserves.
 """
-
-import json
-import math
-import os
-import sys
-
-# ---------------------------------------------------------------------------
-# Model constants
-# ---------------------------------------------------------------------------
+import json, math, os, sys
 
 BIAS = -6.1103
+VISIT_CEILING = 25000     # at/above this many visits a game is established
+GAP_REFERENCE = 100000    # head-room for growth is measured against this
 
-# One row per feature: (label, weight, centre, spread).
-# Scoring standardises each feature as (x - centre) / spread, scales it
-# by weight and accumulates the terms in exactly the order listed here.
+# One row per feature: (label, weight, centre, spread).  Scoring standardises
+# each feature as (x - centre) / spread, scales by weight, accumulates in order.
 PARAM_TABLE = [
     ("log_level",         1.8387,  4.6539, 1.5583),
     ("hist_slope7",       1.2153,  0.0188, 0.1177),
@@ -44,14 +36,6 @@ PARAM_TABLE = [
     ("level_x_slope7",    0.1833,  0.9787, 2.3905),
 ]
 
-VISIT_CEILING = 25000     # at/above this many visits a game is established
-GAP_REFERENCE = 100000    # head-room for growth is measured against this
-
-# ---------------------------------------------------------------------------
-# Small series helpers
-# ---------------------------------------------------------------------------
-
-
 def middle_value(values):
     """Median of a non-empty sequence of numbers."""
     ordered = sorted(values)
@@ -61,7 +45,6 @@ def middle_value(values):
         return ordered[half]
     return (ordered[half - 1] + ordered[half]) / 2
 
-
 def least_squares_slope(series):
     """Slope of the least-squares line through (0, y0), (1, y1), ..."""
     n = len(series)
@@ -69,16 +52,11 @@ def least_squares_slope(series):
         return 0.0
     mid_x = (n - 1) / 2
     mean_y = sum(series) / n
-    numer = 0.0
-    denom = 0.0
-    for idx, val in enumerate(series):
-        dx = idx - mid_x
-        numer += dx * (val - mean_y)
-        denom += dx * dx
+    numer = sum((i - mid_x) * (v - mean_y) for i, v in enumerate(series))
+    denom = sum((i - mid_x) ** 2 for i in range(n))
     if denom == 0:
         return 0.0
     return numer / denom
-
 
 def smooth_by_three(series):
     """Rolling median over each window of three consecutive points."""
@@ -87,25 +65,17 @@ def smooth_by_three(series):
         out.append(middle_value(series[j:j + 3]))
     return out
 
-
 def log_shifted(series):
     """Element-wise log(v + 1), the scale on which trends are fitted."""
     return [math.log(v + 1) for v in series]
-
 
 def daily_of(game):
     """The game's daily visit counts as a list of floats."""
     return [float(v) for v in (game.get("daily_visits") or [])]
 
-
 def ratio_or_zero(numer, denom):
     """numer / denom, or 0.0 when the denominator is zero."""
     return numer / denom if denom != 0 else 0.0
-
-# ---------------------------------------------------------------------------
-# Feature assembly
-# ---------------------------------------------------------------------------
-
 
 def prepare_curves(game):
     """Return (daily, nonzero, smoothed, log_curve) for one game."""
@@ -114,72 +84,45 @@ def prepare_curves(game):
     smoothed = smooth_by_three(daily)
     return daily, nonzero, smoothed, log_shifted(smoothed)
 
-
 def build_features(game):
     """Assemble the 19 model features for a single game, in table order."""
     daily, nonzero, smoothed, log_curve = prepare_curves(game)
     n_hist = len(nonzero)
-
     level = middle_value(nonzero[-5:]) if nonzero else 0.0
     slope7 = least_squares_slope(log_curve[-7:])
     slope_all = least_squares_slope(log_curve)
-
     has_history = 1 if n_hist >= 8 else 0
     is_new = 1 if n_hist <= 4 else 0
-
     visits = float(game.get("visits", 0))
     fav_rate = float(game.get("favorites", 0)) / max(visits, 1)
     session = float(game.get("avg_session_min", 0))
     gap = GAP_REFERENCE - visits
     days = float(game.get("days_since_release", 0))
-
     log_level = math.log(max(level, 1))
     gated_slope = slope7 * has_history
     peak = max(smoothed) if smoothed else 0
-
     if daily:
         sustain = ratio_or_zero(middle_value(daily[-3:]), peak)
         last_peak = ratio_or_zero(daily[-1], max(daily[-7:]))
     else:
-        sustain = 0.0
-        last_peak = 0.0
-
+        sustain = last_peak = 0.0
     return [
-        log_level,
-        gated_slope,
-        gated_slope * gated_slope,
-        slope_all * has_history,
-        fav_rate,
-        session,
-        math.log(max(gap, 1)),
-        math.log(max(days, 1)),
-        1 if days > 60 else 0,
-        1 if days > 30 else 0,
-        n_hist / 14,
-        is_new,
-        log_level * is_new,
-        level * 30 / max(gap, 1),
-        slope7 * (1 - has_history),
-        gated_slope * fav_rate,
-        sustain,
-        last_peak,
-        log_level * slope7,
+        log_level, gated_slope, gated_slope * gated_slope,
+        slope_all * has_history, fav_rate, session,
+        math.log(max(gap, 1)), math.log(max(days, 1)),
+        1 if days > 60 else 0, 1 if days > 30 else 0, n_hist / 14,
+        is_new, log_level * is_new, level * 30 / max(gap, 1),
+        slope7 * (1 - has_history), gated_slope * fav_rate, sustain,
+        last_peak, log_level * slope7,
     ]
-
 
 def score_features(feats):
     """Logistic score of a 19-feature vector, accumulated term by term."""
     z = BIAS
     for value, (_label, weight, centre, spread) in zip(feats, PARAM_TABLE):
         z += weight * (value - centre) / spread
-    # Keep the logistic input in a numerically tame range.
-    z = max(-30.0, min(30.0, z))
+    z = max(-30.0, min(30.0, z))   # keep the logistic input tame
     return 1.0 / (1.0 + math.exp(-z))
-
-# ---------------------------------------------------------------------------
-# How many picks this snapshot earns
-# ---------------------------------------------------------------------------
-
 
 def catalogue_drift(games):
     """Recent-vs-early ratio of the day-by-day summed catalogue traffic."""
@@ -195,7 +138,6 @@ def catalogue_drift(games):
     tail = sum(totals[-3:]) / min(3, len(totals))
     return tail / max(head, 1)
 
-
 def established_slopes(games):
     """Log-curve slopes of established games long enough to have a trend."""
     slopes = []
@@ -207,7 +149,6 @@ def established_slopes(games):
             continue
         slopes.append(least_squares_slope(log_shifted(smooth_by_three(daily))))
     return slopes
-
 
 def pick_cap(games):
     """Decide the number of ranked picks for this snapshot: 0/3/5/8/10."""
@@ -230,11 +171,6 @@ def pick_cap(games):
         return 5
     return 10
 
-# ---------------------------------------------------------------------------
-# Ranking and I/O
-# ---------------------------------------------------------------------------
-
-
 def rank_games(games):
     """Ids of the top-scoring under-ceiling games, best first."""
     cap = pick_cap(games)
@@ -248,7 +184,6 @@ def rank_games(games):
     scored.sort(key=lambda item: (-item[0], item[1]))
     return [gid for _score, gid in scored[:cap]]
 
-
 def resolve_paths(argv):
     """Work out (input_path, output_path) from the command line."""
     if len(argv) > 1:
@@ -261,14 +196,12 @@ def resolve_paths(argv):
     stem = os.path.splitext(names[0])[0]
     return os.path.join("/input", names[0]), os.path.join("/output", stem + ".out")
 
-
 def write_result(out_path, payload):
     folder = os.path.dirname(out_path)
     if folder:
         os.makedirs(folder, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
-
 
 def main(argv):
     out_path = None
@@ -283,7 +216,6 @@ def main(argv):
                 write_result(out_path, {"ranked": []})
             except Exception:
                 pass
-
 
 if __name__ == "__main__":
     main(sys.argv)
